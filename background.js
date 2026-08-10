@@ -24,9 +24,68 @@ const OPENAI_COMPATIBLE_CONFIG = {
     }
 };
 
+const API_REQUEST_TIMEOUT_MS = 30000;
+const MAX_BATCH_LINES = 100;
+const MAX_BATCH_TEXT_CHARS = 200000;
+
+function validateTranslationTexts(texts) {
+    return Array.isArray(texts) &&
+        texts.length > 0 &&
+        texts.length <= MAX_BATCH_LINES &&
+        texts.every(text => typeof text === 'string') &&
+        texts.reduce((total, text) => total + text.length, 0) <= MAX_BATCH_TEXT_CHARS;
+}
+
+function isTrustedYouTubeSender(sender) {
+    try {
+        const senderUrl = new URL(sender.url || (sender.tab && sender.tab.url) || '');
+        const hostname = senderUrl.hostname.toLowerCase();
+        return senderUrl.protocol === 'https:' &&
+            (hostname === 'youtube.com' || hostname.endsWith('.youtube.com'));
+    } catch (e) {
+        return false;
+    }
+}
+
+async function fetchJsonWithTimeout(url, options = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS);
+    try {
+        const response = await fetch(url, { ...options, signal: controller.signal });
+        const responseText = await response.text();
+        let data;
+        try {
+            data = JSON.parse(responseText);
+        } catch (e) {
+            throw new Error(`翻譯服務回應格式異常（HTTP ${response.status}）`);
+        }
+        if (!response.ok && !data.error) {
+            throw new Error(`翻譯服務請求失敗（HTTP ${response.status}）`);
+        }
+        return data;
+    } catch (error) {
+        if (error && error.name === 'AbortError') {
+            throw new Error(`翻譯服務超過 ${API_REQUEST_TIMEOUT_MS / 1000} 秒未回應`);
+        }
+        throw error;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    if (request.action === "translate_batch") {
+    if (request && request.action === "translate_batch") {
         const texts = request.texts;
+
+        if (!isTrustedYouTubeSender(sender)) {
+            sendResponse({ success: false, error: '拒絕非 YouTube 頁面的翻譯請求' });
+            return false;
+        }
+
+        if (!validateTranslationTexts(texts)) {
+            sendResponse({ success: false, error: '字幕批次格式或大小不符合限制' });
+            return false;
+        }
 
         chrome.storage.local.get(['translationProvider', 'apiKeys', 'geminiApiKey'], async (result) => {
             const provider = result.translationProvider || 'gemini';
@@ -135,8 +194,7 @@ async function callGemini(apiKey, prompt) {
 
     if (!modelName) {
         debugLog("[YT Bilingual Subtitles] Fetching available Gemini models...");
-        const modelsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
-        const modelsData = await modelsRes.json();
+        const modelsData = await fetchJsonWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
 
         if (modelsData.models) {
             const validModels = modelsData.models.filter(m => m.supportedGenerationMethods && m.supportedGenerationMethods.includes('generateContent'));
@@ -170,13 +228,11 @@ async function callGemini(apiKey, prompt) {
         generationConfig: { responseMimeType: "application/json" }
     };
 
-    const response = await fetch(url, {
+    const data = await fetchJsonWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(requestBody)
     });
-
-    const data = await response.json();
 
     if (data.error) {
         const errMsg = data.error.message || JSON.stringify(data.error);
@@ -199,7 +255,7 @@ async function callGemini(apiKey, prompt) {
 async function callOpenAICompatible(provider, apiKey, prompt) {
     const config = OPENAI_COMPATIBLE_CONFIG[provider];
 
-    const response = await fetch(config.endpoint, {
+    const data = await fetchJsonWithTimeout(config.endpoint, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -209,11 +265,12 @@ async function callOpenAICompatible(provider, apiKey, prompt) {
             model: config.model,
             messages: [{ role: 'user', content: prompt }],
             response_format: { type: 'json_object' },
-            temperature: 0.3
+            temperature: 0.3,
+            // DeepSeek V4 預設可能啟用思考模式；字幕翻譯不需要推理過程，
+            // 明確關閉可降低延遲與額外 token 消耗。OpenAI 請求不帶此欄位。
+            ...(provider === 'deepseek' ? { thinking: { type: 'disabled' } } : {})
         })
     });
-
-    const data = await response.json();
 
     if (data.error) {
         const msg = typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error));

@@ -16,6 +16,10 @@ const FIRST_SEGMENT_LINES = 20;        // 首段特別小，讓第一次翻譯�
 const SEGMENT_LINES = 50;              // 其後每段的行數（低於 background.js 的 100 行批次上限，一次 API 呼叫即可翻完）
 const PREFETCH_AHEAD = 2;             // 播放中持續預先翻譯領先幾段
 const MAX_CONCURRENT_TRANSLATIONS = 2; // 同時最多幾段在翻譯中，避免一次打太多 API 請求
+const FIRST_SEGMENT_MAX_PAUSE_MS = 30000; // 即使翻譯服務卡住，也不能讓影片無限期停在暫停狀態
+const VIDEO_METADATA_WAIT_MS = 10000;     // metadata 異常或直播 duration=Infinity 時的最長等待時間
+const MAX_INTERCEPT_EVENTS = 20000;       // 防止頁面訊息塞入異常巨量資料
+const MAX_INTERCEPT_TEXT_CHARS = 2000000;
 
 let subtitlesData = [];   // { startMs, endMs, original, chinese } 整部影片的字幕（original 可能是韓文或日文）
 let segments = [];        // { startMs, endMs, lineIndices: [], status: 'pending'|'loading'|'done'|'failed' }
@@ -25,10 +29,13 @@ let loadingShown = false;
 let activeTranslationCount = 0;
 let translationQueue = [];
 let pendingFirstSegmentVideo = null; // 等待第一段翻完才恢復播放的 video 元素
+let pendingFirstSegmentResumeTimer = null;
 let lastKnownSegmentForUser = -1;    // 用於偵測使用者是否切換到新的段落（含 seek）
 let contextInvalidWarned = false;    // 避免重複印出 extension context invalidated 警告
 let failedShown = false;             // 目前是否已顯示「翻譯失敗」提示
 let failedSegIdxShown = -1;          // 目前顯示失敗提示的段落索引（用來判斷要不要重畫）
+let subtitleGeneration = 0;          // 每次換字幕軌遞增，讓舊的非同步回應無法污染新影片
+let lastTrackSignature = '';
 
 // ===== 字幕顯示設定 =====
 // 背板樣式固定為「淡化條紋」（低透明度、不擋畫面），已直接寫在 styles.css 的基本樣式中
@@ -49,10 +56,34 @@ function isExtensionContextValid() {
 // 擴充功能連線失效時，停止所有計時器並提示使用者重新整理頁面
 function handleExtensionContextInvalidated() {
     clearInterval(timeUpdateTimer);
+    resumePendingFirstSegmentPlayback();
     if (!contextInvalidWarned) {
         contextInvalidWarned = true;
         console.warn("[YT Bilingual Subtitles] 偵測到擴充功能已被重新載入，請重新整理此頁面以繼續使用雙語字幕。");
     }
+}
+
+// 只恢復由本擴充功能為了等待首段翻譯而暫停的影片。
+function resumePendingFirstSegmentPlayback() {
+    clearTimeout(pendingFirstSegmentResumeTimer);
+    pendingFirstSegmentResumeTimer = null;
+
+    const video = pendingFirstSegmentVideo;
+    pendingFirstSegmentVideo = null;
+    if (video && video.paused) {
+        video.play().catch(() => {});
+    }
+}
+
+function pauseForFirstSegment(video, generation) {
+    video.pause();
+    pendingFirstSegmentVideo = video;
+    clearTimeout(pendingFirstSegmentResumeTimer);
+    pendingFirstSegmentResumeTimer = setTimeout(() => {
+        if (generation === subtitleGeneration && pendingFirstSegmentVideo === video) {
+            resumePendingFirstSegmentPlayback();
+        }
+    }, FIRST_SEGMENT_MAX_PAUSE_MS);
 }
 
 // 監聽來自 Popup 的設定變更
@@ -72,6 +103,15 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
         } else {
             // 關閉時停止計時器，避免背景持續無意義地檢查
             clearInterval(timeUpdateTimer);
+            // 讓已送出的舊回應失效，並把 loading 段落還原成可在下次開啟時重排的 pending。
+            subtitleGeneration++;
+            translationQueue = [];
+            activeTranslationCount = 0;
+            segments.forEach(seg => {
+                if (seg.status === 'loading') seg.status = 'pending';
+            });
+            // 若影片正在等待首段翻譯，關閉功能應立即恢復播放，不必等 API 回應或逾時。
+            resumePendingFirstSegmentPlayback();
         }
     }
 
@@ -98,7 +138,9 @@ function activateBilingualCaptions() {
 
     if (segments.length === 0) {
         // 排程尚未建立過（可能是因為字幕資料抵達時 isEnabled 還是 false）
+        const generation = subtitleGeneration;
         waitForVideoDuration((video, durationMs) => {
+            if (generation !== subtitleGeneration || !isEnabled) return;
             buildSegments(durationMs);
             startTimeTracker(video);
 
@@ -237,9 +279,67 @@ function retrySegment(segIdx) {
     prioritizeSegment(segIdx);
 }
 
-// 接收 inject.js 攔截到的字幕檔
+function parseSupportedTimedTextUrl(sourceUrl) {
+    try {
+        const parsed = new URL(sourceUrl, location.href);
+        const hostname = parsed.hostname.toLowerCase();
+        const lang = parsed.searchParams.get('lang') || '';
+        const isYouTubeHost = hostname === 'youtube.com' || hostname.endsWith('.youtube.com');
+        const isSupportedLang = ['ja', 'ko'].some(code => lang === code || lang.startsWith(code + '-'));
+        return parsed.protocol === 'https:' && isYouTubeHost && parsed.pathname.includes('/api/timedtext') && isSupportedLang
+            ? parsed
+            : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function isValidSubtitleIntercept(data, sourceUrl) {
+    const parsedUrl = parseSupportedTimedTextUrl(sourceUrl);
+    if (!parsedUrl || !data || !Array.isArray(data.events) || data.events.length > MAX_INTERCEPT_EVENTS) {
+        return false;
+    }
+
+    // SPA 換頁時，新影片的字幕請求可能比網址更新更早抵達，因此不能要求它此刻就等於網址的 v。
+    // 仍驗證 YouTube video ID 的固定格式，排除任意字串。
+    const requestedVideoId = parsedUrl.searchParams.get('v') || '';
+    if (requestedVideoId && !/^[A-Za-z0-9_-]{11}$/.test(requestedVideoId)) return false;
+
+    let totalChars = 0;
+    for (const event of data.events) {
+        if (!event || typeof event !== 'object') return false;
+        if (event.tStartMs !== undefined && !Number.isFinite(Number(event.tStartMs))) return false;
+        if (event.segs !== undefined && !Array.isArray(event.segs)) return false;
+        for (const seg of event.segs || []) {
+            if (!seg || typeof seg.utf8 !== 'string') return false;
+            totalChars += seg.utf8.length;
+            if (totalChars > MAX_INTERCEPT_TEXT_CHARS) return false;
+        }
+    }
+    return true;
+}
+
+function createTrackSignature(data, sourceUrl) {
+    const parsed = parseSupportedTimedTextUrl(sourceUrl);
+    const identity = parsed
+        ? ['v', 'lang', 'kind', 'name', 'tlang'].map(key => parsed.searchParams.get(key) || '').join('|')
+        : '';
+    let hash = 2166136261;
+    for (const event of data.events) {
+        const value = `${event.tStartMs || 0}:${(event.segs || []).map(seg => seg.utf8).join('')}`;
+        for (let i = 0; i < value.length; i++) {
+            hash ^= value.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+        }
+    }
+    return `${identity}|${data.events.length}|${hash >>> 0}`;
+}
+
+// 接收 inject.js 攔截到的字幕檔。MAIN world 的頁面訊息屬於不可信輸入，必須先限制來源與大小。
 window.addEventListener('message', function(event) {
-    if (event.data && event.data.type === 'YT_SUBTITLE_INTERCEPT') {
+    if (event.source === window && event.origin === location.origin &&
+        event.data && event.data.type === 'YT_SUBTITLE_INTERCEPT' &&
+        isValidSubtitleIntercept(event.data.data, event.data.url)) {
         debugLog("[YT Bilingual Subtitles] Received full subtitle track!");
         handleNewSubtitleTrack(event.data.data, event.data.url);
     }
@@ -266,6 +366,8 @@ window.addEventListener('yt-navigate-finish', () => {
 // 清空上一部影片的字幕資料與排程狀態，並隱藏字幕容器
 function resetSubtitleState() {
     debugLog("[YT Bilingual Subtitles] Navigation detected, clearing stale subtitle state.");
+    subtitleGeneration++;
+    resumePendingFirstSegmentPlayback();
     clearInterval(timeUpdateTimer);
     subtitlesData = [];
     segments = [];
@@ -276,8 +378,8 @@ function resetSubtitleState() {
     failedShown = false;
     failedSegIdxShown = -1;
     lastKnownSegmentForUser = -1;
-    pendingFirstSegmentVideo = null;
     trackVideoId = '';
+    lastTrackSignature = '';
     if (captionContainer) {
         captionContainer.classList.remove('loading', 'failed');
         captionContainer.classList.add('hidden');
@@ -287,6 +389,12 @@ function resetSubtitleState() {
 // 解析 YouTube json3 字幕格式，並啟動分段翻譯排程
 function handleNewSubtitleTrack(data, sourceUrl) {
     if (!data || !data.events) return;
+
+    const trackSignature = createTrackSignature(data, sourceUrl);
+    if (trackSignature === lastTrackSignature) {
+        debugLog("[YT Bilingual Subtitles] Ignoring duplicate subtitle track intercept.");
+        return;
+    }
 
     const newSubtitles = [];
     data.events.forEach(ev => {
@@ -303,6 +411,12 @@ function handleNewSubtitleTrack(data, sourceUrl) {
     });
 
     if (newSubtitles.length === 0) return;
+
+    // 先讓舊請求失效並釋放可能被我們暫停的影片；舊回應抵達時會因 generation 不符而被忽略。
+    subtitleGeneration++;
+    const generation = subtitleGeneration;
+    resumePendingFirstSegmentPlayback();
+    lastTrackSignature = trackSignature;
 
     // 避免「前一句字幕的顯示視窗(預設 3 秒)蓋過下一句的開始時間」造成字幕延遲出現：
     // 把每一行字幕的結束時間裁切到下一行開始之前。
@@ -328,8 +442,9 @@ function handleNewSubtitleTrack(data, sourceUrl) {
     activeTranslationCount = 0;
     currentActiveSubtitle = null;
     loadingShown = false;
+    failedShown = false;
+    failedSegIdxShown = -1;
     lastKnownSegmentForUser = -1;
-    pendingFirstSegmentVideo = null;
 
     if (!isEnabled) {
         // 未啟用雙語字幕時不需要翻譯
@@ -337,21 +452,19 @@ function handleNewSubtitleTrack(data, sourceUrl) {
     }
 
     waitForVideoDuration((video, durationMs) => {
+        if (generation !== subtitleGeneration) return;
         buildSegments(durationMs);
         startTimeTracker(video);
 
         // 第一段翻譯完成前先暫停播放，避免使用者看不到翻譯結果
         const wasPlaying = !video.paused;
         if (wasPlaying) {
-            video.pause();
-            pendingFirstSegmentVideo = video;
+            pauseForFirstSegment(video, generation);
         }
 
         requestSegmentTranslation(0, () => {
-            if (pendingFirstSegmentVideo === video) {
-                video.play().catch(() => {});
-                pendingFirstSegmentVideo = null;
-            }
+            if (generation !== subtitleGeneration) return;
+            if (pendingFirstSegmentVideo === video) resumePendingFirstSegmentPlayback();
             // 開始播放後，持續在背景預先翻譯接下來的段落
             ensurePrefetch(0);
         });
@@ -360,10 +473,28 @@ function handleNewSubtitleTrack(data, sourceUrl) {
 
 // 等待影片 metadata（duration）就緒
 function waitForVideoDuration(callback) {
+    const startedAt = Date.now();
+
+    const getDurationMs = (video) => {
+        if (Number.isFinite(video.duration) && video.duration > 0) return video.duration * 1000;
+
+        // 直播常使用 Infinity；此時用可 seek 範圍或目前已知字幕的尾端作為排程邊界。
+        let seekableEndMs = 0;
+        if (video.seekable && video.seekable.length > 0) {
+            seekableEndMs = video.seekable.end(video.seekable.length - 1) * 1000;
+        }
+        const lastSubtitleEndMs = subtitlesData.length > 0 ? subtitlesData[subtitlesData.length - 1].endMs : 0;
+        if (video.readyState > 0 && (seekableEndMs > 0 || lastSubtitleEndMs > 0)) {
+            return Math.max(seekableEndMs, lastSubtitleEndMs, (video.currentTime + 60) * 1000);
+        }
+        return 0;
+    };
+
     const tryGet = () => {
         const video = document.querySelector('video');
-        if (video && video.duration && isFinite(video.duration) && video.duration > 0) {
-            callback(video, video.duration * 1000);
+        const durationMs = video ? getDurationMs(video) : 0;
+        if (video && durationMs > 0) {
+            callback(video, durationMs);
             return true;
         }
         return false;
@@ -372,20 +503,31 @@ function waitForVideoDuration(callback) {
     if (tryGet()) return;
 
     const video = document.querySelector('video');
+    let onLoadedMeta = null;
+    const cleanup = () => {
+        clearInterval(poll);
+        if (video && onLoadedMeta) video.removeEventListener('loadedmetadata', onLoadedMeta);
+    };
     const poll = setInterval(() => {
         if (!isExtensionContextValid()) {
             handleExtensionContextInvalidated();
-            clearInterval(poll);
+            cleanup();
             return;
         }
-        if (tryGet()) clearInterval(poll);
+        if (tryGet()) {
+            cleanup();
+            return;
+        }
+        if (Date.now() - startedAt >= VIDEO_METADATA_WAIT_MS) {
+            cleanup();
+            console.warn('[YT Bilingual Subtitles] 等待影片 metadata 逾時，已停止輪詢。');
+        }
     }, 300);
 
     if (video) {
-        const onLoadedMeta = () => {
+        onLoadedMeta = () => {
             if (tryGet()) {
-                video.removeEventListener('loadedmetadata', onLoadedMeta);
-                clearInterval(poll);
+                cleanup();
             }
         };
         video.addEventListener('loadedmetadata', onLoadedMeta);
@@ -458,27 +600,38 @@ function requestSegmentTranslation(segIdx, onDone) {
 
     seg.status = 'loading';
     activeTranslationCount++;
+    const requestGeneration = subtitleGeneration;
     const texts = seg.lineIndices.map(idx => subtitlesData[idx].original);
 
     debugLog(`[YT Bilingual Subtitles] Translating segment ${segIdx + 1}/${segments.length} (${texts.length} lines)...`);
 
     try {
         chrome.runtime.sendMessage({ action: "translate_batch", texts }, (response) => {
-        activeTranslationCount--;
+        let runtimeError = null;
+        try {
+            runtimeError = chrome.runtime.lastError;
+        } catch (e) {
+            runtimeError = { message: 'Extension context invalidated' };
+        }
+
+        // 換片或換字幕軌後，舊請求只能被丟棄，不能改寫新一代的全域字幕與佇列。
+        if (requestGeneration !== subtitleGeneration) return;
+        activeTranslationCount = Math.max(0, activeTranslationCount - 1);
 
         // background 連線失敗（service worker 被回收、擴充功能被重載等）時，
         // response 會是 undefined 且 lastError 被設定；必須讀取它，否則 Chrome 會在
         // Console 印出 "Unchecked runtime.lastError" 警告
-        if (chrome.runtime.lastError) {
+        if (runtimeError) {
             seg.status = 'failed';
             seg.errorMessage = '與擴充功能背景服務的連線中斷，請重試';
-            debugLog(`[YT Bilingual Subtitles] Segment ${segIdx + 1} sendMessage failed:`, chrome.runtime.lastError.message);
+            debugLog(`[YT Bilingual Subtitles] Segment ${segIdx + 1} sendMessage failed:`, runtimeError.message);
             if (onDone) onDone();
             processTranslationQueue();
             return;
         }
 
-        if (response && response.success) {
+        if (response && response.success && Array.isArray(response.texts) &&
+            response.texts.length === seg.lineIndices.length) {
             seg.lineIndices.forEach((idx, i) => {
                 subtitlesData[idx].chinese = response.texts[i];
             });
@@ -486,7 +639,10 @@ function requestSegmentTranslation(segIdx, onDone) {
             debugLog(`[YT Bilingual Subtitles] Segment ${segIdx + 1} translation completed.`);
         } else {
             seg.status = 'failed';
-            seg.errorMessage = friendlyErrorMessage(response && response.error);
+            const responseError = response && response.success
+                ? '翻譯服務回傳的字幕行數不一致'
+                : response && response.error;
+            seg.errorMessage = friendlyErrorMessage(responseError);
             console.error(`[YT Bilingual Subtitles] Segment ${segIdx + 1} translation failed:`, response && response.error);
         }
 
@@ -496,8 +652,10 @@ function requestSegmentTranslation(segIdx, onDone) {
         });
     } catch (e) {
         // chrome.runtime 在呼叫瞬間失效（例如擴充功能被重新載入）
-        activeTranslationCount--;
-        seg.status = 'pending';
+        if (requestGeneration === subtitleGeneration) {
+            activeTranslationCount = Math.max(0, activeTranslationCount - 1);
+            seg.status = 'pending';
+        }
         handleExtensionContextInvalidated();
     }
 }

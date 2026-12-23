@@ -26,6 +26,7 @@ const OPENAI_COMPATIBLE_CONFIG = {
 
 const API_REQUEST_TIMEOUT_MS = 30000;
 const MAX_BATCH_LINES = 100;
+const MAX_MISSING_LINE_RATIO = 0.1; // AI 漏翻的行數在此比例內時以原文代替，超過就重試
 const MAX_BATCH_TEXT_CHARS = 200000;
 
 function validateTranslationTexts(texts) {
@@ -91,9 +92,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             const provider = result.translationProvider || 'gemini';
             const apiKeys = result.apiKeys || {};
 
-            // 相容舊版資料：舊版只有單一 geminiApiKey 欄位，沒有 apiKeys 物件時自動沿用
+            // 相容舊版資料：舊版只有單一 geminiApiKey 欄位，尚未搬移到 apiKeys 時自動沿用。
+            // apiKeys 已有 gemini 欄位但為空，代表使用者主動清除，不可再退回舊金鑰。
             let apiKey = apiKeys[provider];
-            if (!apiKey && provider === 'gemini' && result.geminiApiKey) {
+            if (provider === 'gemini' && !('gemini' in apiKeys) && result.geminiApiKey) {
                 apiKey = result.geminiApiKey;
             }
 
@@ -145,6 +147,30 @@ Input JSON:
 ${JSON.stringify(chunkObj, null, 2)}`;
 }
 
+// 從 AI 回傳的物件取出每一行翻譯。缺漏過多時丟出錯誤以觸發自動重試，
+// 避免把原文當成翻譯成功；只缺少量幾行時才以原文代替。
+function extractTranslations(parsedObj, chunk) {
+    let source = parsedObj;
+    // 有些回應會多包一層，例如 {"translations": {"0": "..."}}
+    if (source && typeof source === 'object' && !('0' in source)) {
+        const values = Object.values(source);
+        if (values.length === 1 && values[0] && typeof values[0] === 'object') source = values[0];
+    }
+
+    let missingCount = 0;
+    const lines = chunk.map((original, idx) => {
+        const translated = source ? source[String(idx)] : undefined;
+        if (typeof translated === 'string' && translated.trim()) return translated;
+        missingCount++;
+        return original;
+    });
+
+    if (missingCount > Math.floor(chunk.length * MAX_MISSING_LINE_RATIO)) {
+        throw new Error(`AI 回傳的翻譯缺少 ${missingCount}/${chunk.length} 行`);
+    }
+    return lines;
+}
+
 // 依照指定引擎、帶自動重試地翻譯一個區塊，回傳翻譯後的字串陣列
 async function translateChunkWithRetry(chunk, provider, apiKey, retries = 3) {
     const prompt = buildTranslationPrompt(chunk);
@@ -169,13 +195,7 @@ async function translateChunkWithRetry(chunk, provider, apiKey, retries = 3) {
                 parsedObj = JSON.parse(cleanText);
             }
 
-            // 重新組裝回陣列
-            const resultArray = [];
-            for (let j = 0; j < chunk.length; j++) {
-                // 如果 LLM 真的漏掉了某一行，我們就保留原本的韓文當作備胎
-                resultArray.push(parsedObj[String(j)] || chunk[j]);
-            }
-            return resultArray;
+            return extractTranslations(parsedObj, chunk);
 
         } catch (err) {
             if (attempt === retries) throw err;

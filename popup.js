@@ -32,10 +32,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         apiKeys = result.apiKeys || {};
 
-        // 相容舊版資料：舊版只存了單一 geminiApiKey，把它搬進新的 apiKeys 結構裡
-        if (!apiKeys.gemini && result.geminiApiKey) {
-            apiKeys.gemini = result.geminiApiKey;
-            chrome.storage.local.set({ apiKeys });
+        // 相容舊版資料：舊版只存了單一 geminiApiKey，把它搬進新的 apiKeys 結構後刪除舊欄位，
+        // 否則使用者之後清除金鑰時，舊金鑰仍會留在瀏覽器裡。
+        if (result.geminiApiKey) {
+            if (!('gemini' in apiKeys)) apiKeys.gemini = result.geminiApiKey;
+            chrome.storage.local.set({ apiKeys }, () => {
+                if (!chrome.runtime.lastError) chrome.storage.local.remove('geminiApiKey');
+            });
         }
 
         currentProvider = result.translationProvider || 'gemini';

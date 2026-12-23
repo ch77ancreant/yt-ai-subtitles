@@ -1,4 +1,5 @@
-/* 只有當啟動雙語字幕時 (.yt-bilingual-active)，才隱藏原生 YouTube 字幕視窗 */
+/* 只有當雙語字幕實際運作中 (.yt-bilingual-active)，才隱藏原生 YouTube 字幕視窗；
+   其他語言的影片不會加上這個 class */
 body.yt-bilingual-active .ytp-caption-window-container {
     opacity: 0 !important;
     visibility: hidden !important;
@@ -39,6 +40,12 @@ body.yt-bilingual-active .ytp-caption-window-container {
     display: none !important;
 }
 
+/* 同時說話的多句字幕以換行分開顯示 */
+.caption-original,
+.caption-chinese {
+    white-space: pre-line !important;
+}
+
 /* 原文行（韓文／日文） */
 .caption-original {
     font-size: 0.9em !important;
@@ -58,6 +65,11 @@ body.yt-bilingual-active .ytp-caption-window-container {
 .html5-video-player.ytp-fullscreen .custom-dual-captions {
     font-size: 36px !important;
     bottom: 8% !important;
+}
+
+/* 迷你播放器畫面較小，縮小字級 */
+ytd-miniplayer .custom-dual-captions {
+    font-size: 14px !important;
 }
 
 /* 顯示內容：只顯示中文時，隱藏原文行 */

@@ -15,14 +15,17 @@ const PROVIDER_LABELS = {
 const OPENAI_COMPATIBLE_CONFIG = {
     openai: {
         endpoint: 'https://api.openai.com/v1/chat/completions',
-        model: 'gpt-4o-mini'
+        model: 'gpt-6-luna' // gpt-4o-mini 將於 2027/1/14 停用
     },
     deepseek: {
         endpoint: 'https://api.deepseek.com/chat/completions',
-        // 官方於 2026/7/24 停用舊別名 deepseek-chat，改用正式模型名（非思考模式，等同原 deepseek-chat）
-        model: 'deepseek-v4-flash'
+        model: 'deepseek-flash' // 官方目前的正式名稱；舊名 deepseek-v4-flash 只是暫時轉址
     }
 };
+
+// 平常固定使用這個模型，讓速度、費用與品質一致；它預設就是最低的思考等級，不需另外設定。
+// 只有在 Google 停用它時，才會自動改用其他可用的模型。
+const GEMINI_MODEL = 'models/gemini-3.5-flash-lite';
 
 const API_REQUEST_TIMEOUT_MS = 30000;
 const MAX_BATCH_LINES = 100;
@@ -128,6 +131,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
 });
 
+// 清掉 1.4 以前自動挑選模型所留下的快取
+chrome.runtime.onInstalled.addListener(() => {
+    chrome.storage.local.remove(['cachedModelName', 'cachedModelNameV2']);
+});
+
 // 建立翻譯用的提示詞（所有引擎共用同一套 prompt）
 function buildTranslationPrompt(chunk) {
     const chunkObj = {};
@@ -182,7 +190,7 @@ async function translateChunkWithRetry(chunk, provider, apiKey, retries = 3) {
             if (provider === 'gemini') {
                 responseText = await callGemini(apiKey, prompt);
             } else if (OPENAI_COMPATIBLE_CONFIG[provider]) {
-                responseText = await callOpenAICompatible(provider, apiKey, prompt);
+                responseText = await callOpenAICompatible(provider, apiKey, prompt, chunk.length);
             } else {
                 throw new Error(`未知的翻譯引擎: ${provider}`);
             }
@@ -206,63 +214,68 @@ async function translateChunkWithRetry(chunk, provider, apiKey, retries = 3) {
 }
 
 // ===== Gemini =====
-// Gemini 的模型名稱會自動偵測並快取，其餘引擎使用固定模型名稱即可。
 async function callGemini(apiKey, prompt) {
-    // 快取鍵帶版本號 (V2)：挑選邏輯改變時換新鍵名，舊版快取的模型自動失效重選
-    const stored = await chrome.storage.local.get(['cachedModelNameV2']);
-    let modelName = stored.cachedModelNameV2;
+    // 備援模型連同它所取代的固定模型一起記錄；日後更換 GEMINI_MODEL 時，舊的備援會自動失效
+    const { geminiFallback } = await chrome.storage.local.get(['geminiFallback']);
+    const savedFallback = geminiFallback && geminiFallback.replaces === GEMINI_MODEL ? geminiFallback.model : null;
+    const currentModel = savedFallback || GEMINI_MODEL;
 
-    if (!modelName) {
-        debugLog("[YT Bilingual Subtitles] Fetching available Gemini models...");
-        const modelsData = await fetchJsonWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
+    try {
+        return await requestGemini(currentModel, apiKey, prompt);
+    } catch (error) {
+        if (!error.modelUnavailable) throw error;
 
-        if (modelsData.models) {
-            const validModels = modelsData.models.filter(m => m.supportedGenerationMethods && m.supportedGenerationMethods.includes('generateContent'));
-            // 依「翻譯字幕夠用就好、成本優先」的順序挑選：
-            // flash-lite（最便宜）> flash（避開 8b 精簡版）> 任一 flash > 任一 gemini
-            const pickFrom = (list) =>
-                list.find(m => m.name.includes('flash-lite')) ||
-                list.find(m => m.name.includes('flash') && !m.name.includes('8b')) ||
-                list.find(m => m.name.includes('flash')) ||
-                list.find(m => m.name.includes('gemini'));
-
-            // 先在穩定版中挑（排除 preview/exp 實驗版，避免額度與存續期的不確定性），挑不到再放寬
-            const stableModels = validModels.filter(m => !m.name.includes('preview') && !m.name.includes('exp'));
-            const best = pickFrom(stableModels) || pickFrom(validModels);
-
-            if (best) modelName = best.name;
+        debugLog("[YT Bilingual Subtitles] Gemini model unavailable, looking for a fallback:", currentModel);
+        const candidates = await findGeminiFallbacks(apiKey, [GEMINI_MODEL, currentModel]);
+        for (const model of candidates) {
+            try {
+                const text = await requestGemini(model, apiKey, prompt);
+                // 確定能用才記住，下次直接使用
+                chrome.storage.local.set({ geminiFallback: { replaces: GEMINI_MODEL, model } });
+                debugLog("[YT Bilingual Subtitles] Using fallback Gemini model:", model);
+                return text;
+            } catch (fallbackError) {
+                // 清單上的模型不一定開放給每個帳戶，不能用就試下一個
+                if (!fallbackError.modelUnavailable) throw fallbackError;
+            }
         }
-        if (!modelName) modelName = 'models/gemini-flash-lite-latest'; // 最後的保底：官方提供的最新 flash-lite 別名
-
-        // 記住模型名稱，下次就不用再問了（同時清掉舊版快取鍵）
-        chrome.storage.local.set({ cachedModelNameV2: modelName });
-        chrome.storage.local.remove('cachedModelName');
-        debugLog("[YT Bilingual Subtitles] Selected Gemini model:", modelName);
+        throw error;
     }
+}
 
-    // modelName 的格式已經是 'models/gemini-...' 了
-    const url = `https://generativelanguage.googleapis.com/v1beta/${modelName}:generateContent?key=${apiKey}`;
+// 列出可替代的模型：先試最新的兩個 flash-lite，再試官方的 latest 別名，最後才是較貴的 flash。
+// 只接受「gemini-版本-flash(-lite)」這種正式名稱，排除實驗版以及圖片、語音等其他用途的模型。
+async function findGeminiFallbacks(apiKey, excludedModels) {
+    const data = await fetchJsonWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=${apiKey}`);
+    const names = (data.models || [])
+        .filter(m => m.supportedGenerationMethods && m.supportedGenerationMethods.includes('generateContent'))
+        .map(m => m.name);
+    const newestFirst = (pattern) => names
+        .filter(name => pattern.test(name))
+        .sort((a, b) => parseFloat(b.match(pattern)[1]) - parseFloat(a.match(pattern)[1]));
 
-    const requestBody = {
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json" }
-    };
+    return [
+        ...newestFirst(/^models\/gemini-(\d+(?:\.\d+)?)-flash-lite$/).filter(name => !excludedModels.includes(name)).slice(0, 2),
+        'models/gemini-flash-lite-latest',
+        ...newestFirst(/^models\/gemini-(\d+(?:\.\d+)?)-flash$/).slice(0, 1)
+    ].filter(name => !excludedModels.includes(name));
+}
 
-    const data = await fetchJsonWithTimeout(url, {
+async function requestGemini(modelName, apiKey, prompt) {
+    const data = await fetchJsonWithTimeout(`https://generativelanguage.googleapis.com/v1beta/${modelName}:generateContent?key=${apiKey}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestBody)
+        body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: "application/json" }
+        })
     });
 
     if (data.error) {
-        const errMsg = data.error.message || JSON.stringify(data.error);
-        // 快取的模型日後被 Google 退役時會回 404 / NOT_FOUND：
-        // 清掉快取，讓 translateChunkWithRetry 的自動重試立刻重新偵測可用模型
-        if (data.error.code === 404 || /not[\s_]?found/i.test(errMsg)) {
-            chrome.storage.local.remove('cachedModelNameV2');
-            debugLog("[YT Bilingual Subtitles] Cached Gemini model unavailable, cache cleared for re-detection.");
-        }
-        throw new Error(errMsg);
+        const error = new Error(data.error.message || JSON.stringify(data.error));
+        // 模型停用或不開放給此帳戶時會回 404；Key 錯誤、額度用盡等其他錯誤不可觸發換模型
+        error.modelUnavailable = data.error.code === 404 || data.error.status === 'NOT_FOUND';
+        throw error;
     }
     if (!data.candidates || !data.candidates[0] || !data.candidates[0].content) {
         throw new Error('Gemini 回應格式異常: ' + JSON.stringify(data));
@@ -271,8 +284,37 @@ async function callGemini(apiKey, prompt) {
     return data.candidates[0].content.parts[0].text;
 }
 
+// 字幕翻譯不需要推理過程，兩家都明確關閉思考，以降低延遲與額外 token 消耗。
+const DEEPSEEK_OPTIONS = {
+    response_format: { type: 'json_object' },
+    temperature: 0.3,
+    thinking: { type: 'disabled' }
+};
+
+// OpenAI 用 JSON Schema 規定每一行都必須有翻譯，避免漏行。
+// 不帶 temperature：官方沒有保證 gpt-6-luna 接受自訂值。
+function openAIOptions(lineCount) {
+    const keys = Array.from({ length: lineCount }, (_, idx) => String(idx));
+    return {
+        reasoning_effort: 'none',
+        response_format: {
+            type: 'json_schema',
+            json_schema: {
+                name: 'subtitle_translations',
+                strict: true,
+                schema: {
+                    type: 'object',
+                    properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])),
+                    required: keys,
+                    additionalProperties: false
+                }
+            }
+        }
+    };
+}
+
 // ===== OpenAI / DeepSeek（共用 OpenAI 相容的 Chat Completions 格式） =====
-async function callOpenAICompatible(provider, apiKey, prompt) {
+async function callOpenAICompatible(provider, apiKey, prompt, lineCount) {
     const config = OPENAI_COMPATIBLE_CONFIG[provider];
 
     const data = await fetchJsonWithTimeout(config.endpoint, {
@@ -284,11 +326,7 @@ async function callOpenAICompatible(provider, apiKey, prompt) {
         body: JSON.stringify({
             model: config.model,
             messages: [{ role: 'user', content: prompt }],
-            response_format: { type: 'json_object' },
-            temperature: 0.3,
-            // DeepSeek V4 預設可能啟用思考模式；字幕翻譯不需要推理過程，
-            // 明確關閉可降低延遲與額外 token 消耗。OpenAI 請求不帶此欄位。
-            ...(provider === 'deepseek' ? { thinking: { type: 'disabled' } } : {})
+            ...(provider === 'openai' ? openAIOptions(lineCount) : DEEPSEEK_OPTIONS)
         })
     });
 

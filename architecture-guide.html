@@ -394,7 +394,7 @@ flowchart LR
     <tbody>
       <tr><th>支援新的字幕語言</th><td><span class="role in">inject.js</span><span class="role co">content.js</span><span class="role ba">background.js</span></td><td>語言清單有兩份，要同步改。給 AI 的翻譯指示也寫明了只有日文和韓文。</td></tr>
       <tr><th>加新的 AI 引擎</th><td><span class="role ba">background.js</span><span class="role po">popup.html</span><span class="role po">popup.js</span><span class="role ex">manifest.json</span></td><td>要開放連到新網址的權限，隱私權政策和商店說明也要更新。</td></tr>
-      <tr><th>換 AI 模型</th><td><span class="role ba">background.js</span></td><td>OpenAI 和 DeepSeek 是寫死的名稱，Gemini 則是自動挑選並記住結果。</td></tr>
+      <tr><th>換 AI 模型</th><td><span class="role ba">background.js</span></td><td>三家都固定用輕量模型，並把思考關閉或降到最低。Gemini 的模型停用時會自動找替代，OpenAI 和 DeepSeek 不會，要留意官方的停用公告。README 和商店說明的費用也要重算。</td></tr>
       <tr><th>調整翻譯語氣或用詞</th><td><span class="role ba">background.js</span></td><td>改的是給 AI 的指示。已經翻好的段落不會自動重翻。</td></tr>
       <tr><th>翻成其他語言</th><td><span class="role ba">background.js</span><span class="role po">popup</span></td><td>要讓使用者選擇才需要改面板。「只顯示中文」等介面文字也要跟著改。</td></tr>
       <tr><th>改字幕外觀</th><td><span class="role co">styles.css</span></td><td>一般、全螢幕、迷你播放器的字級是分開設定的，三種都要看過。</td></tr>

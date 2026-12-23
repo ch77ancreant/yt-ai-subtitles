@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>日/韓語 AI 翻譯字幕：架構導覽</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f7f9; --panel: #ffffff; --ink: #1b2130; --soft: #566074; --line: #d9dee7;
+  --in: #0b6b63;  --in-bg: #d8efeb;
+  --co: #3546bd;  --co-bg: #e2e6fb;
+  --ba: #a34515;  --ba-bg: #fbe5d8;
+  --po: #832a65;  --po-bg: #f5dfed;
+  --ex: #4d5668;  --ex-bg: #e7eaf0;
+  --gold: #ffd54a;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 17px/1.8 "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif; }
+a { color: var(--co); }
+:focus-visible { outline: 3px solid var(--co); outline-offset: 3px; border-radius: 4px; }
+code { font: 0.88em Consolas, "Cascadia Mono", Menlo, monospace; }
+
+.layout { display: grid; grid-template-columns: 232px minmax(0, 1fr); max-width: 1280px; margin: 0 auto; }
+nav { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; padding: 40px 20px 24px 28px; font-size: 15px; }
+nav ol { list-style: none; margin: 0 0 28px; padding: 0; }
+nav a { display: block; padding: 7px 12px; border-radius: 6px; color: var(--soft); text-decoration: none; line-height: 1.5; }
+nav a:hover { background: var(--ex-bg); color: var(--ink); }
+nav a[aria-current] { background: var(--ink); color: #fff; }
+nav .legend { border-top: 1px solid var(--line); padding: 20px 0 0; display: grid; gap: 8px; justify-items: start; }
+nav .legend .role { font-size: 13px; padding: 1px 9px; }
+main { padding: 40px 48px 96px 28px; min-width: 0; }
+
+.screen { background: #161a24; color: #fff; border-radius: 14px; padding: 40px 40px 0; min-height: 390px; display: flex; flex-direction: column; justify-content: space-between; gap: 36px; }
+.screen h1 { font-size: clamp(30px, 4.4vw, 46px); line-height: 1.3; margin: 0 0 14px; font-weight: 700; text-wrap: balance; }
+.screen p { margin: 0; color: #c5ccda; max-width: 40em; }
+.caption { align-self: center; text-align: center; background: rgba(255,255,255,.09); border-radius: 6px; padding: 8px 28px; line-height: 1.5; }
+.caption b { display: block; font-weight: 500; color: var(--gold); font-size: 20px; }
+.caption strong { display: block; font-size: 25px; font-weight: 700; }
+.bar { height: 5px; background: #3a4152; margin: 0 -40px; border-radius: 0 0 14px 14px; overflow: hidden; }
+.bar i { display: block; width: 34%; height: 100%; background: #f03; }
+
+section { margin-top: 72px; }
+h2 { font-size: 29px; line-height: 1.4; margin: 0 0 8px; text-wrap: balance; }
+h3 { font-size: 21px; line-height: 1.5; margin: 48px 0 6px; }
+section > p, .idea > p { max-width: 42em; margin: 8px 0 16px; }
+.where { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 14px; color: var(--soft); margin: 0 0 14px; }
+
+.role { display: inline-block; padding: 1px 10px; border-radius: 5px; font-size: 14px; line-height: 1.8; font-weight: 600; white-space: nowrap; }
+.in { color: var(--in); background: var(--in-bg); } .co { color: var(--co); background: var(--co-bg); }
+.ba { color: var(--ba); background: var(--ba-bg); } .po { color: var(--po); background: var(--po-bg); }
+.ex { color: var(--ex); background: var(--ex-bg); }
+
+figure { margin: 20px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
+figure .mermaid { overflow-x: auto; text-align: center; line-height: 1.5; }
+figure .mermaid:not([data-processed]) { color: transparent; min-height: 200px; max-height: 260px; overflow: hidden; }
+figure .mermaid svg { height: auto; }
+figure.failed .mermaid { display: none; }
+figure .offline { display: none; margin: 0; color: var(--soft); }
+figure.failed .offline { display: block; }
+figcaption { margin-top: 16px; font-size: 15px; color: var(--soft); max-width: 46em; }
+
+.scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin: 20px 0; }
+table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 15.5px; line-height: 1.65; }
+th, td { text-align: left; vertical-align: top; padding: 13px 18px; border-top: 1px solid var(--line); }
+thead th { border-top: 0; font-size: 14px; color: var(--soft); font-weight: 600; }
+tbody th { font-weight: 600; }
+td .role { margin: 0 4px 4px 0; }
+
+.journey { list-style: none; counter-reset: s; margin: 24px 0; padding: 0; }
+.journey li { counter-increment: s; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); grid-template-rows: auto 1fr; gap: 0 28px; padding: 0 0 30px 58px; }
+.journey li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 16px; color: #fff; background: var(--c); }
+.journey li:not(:last-child)::after { content: ""; position: absolute; left: 16px; top: 40px; bottom: 6px; width: 2px; background: var(--line); }
+.journey h3 { margin: 0; font-size: 18px; line-height: 34px; }
+.journey p { margin: 2px 0 0; grid-column: 1; }
+.journey .data { grid-column: 2; grid-row: 1 / span 2; align-self: start; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; font-size: 14.5px; line-height: 1.65; }
+.journey .data small { display: block; color: var(--soft); font-size: 13px; }
+
+.idea { border-top: 1px solid var(--line); margin-top: 48px; }
+.idea h3 { margin-top: 32px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin: 14px 0; }
+.pair p { margin: 0; }
+.pair b { display: block; font-size: 14px; color: var(--soft); font-weight: 600; }
+.segs { display: flex; gap: 4px; margin: 4px 0 0; font-size: 14px; line-height: 1.45; }
+.segs div { padding: 10px 6px; text-align: center; border-radius: 6px; min-width: 0; background: var(--ex-bg); color: var(--ex); }
+.segs .done { background: var(--in-bg); color: var(--in); } .segs .now { background: var(--co); color: #fff; } .segs .load { background: var(--co-bg); color: var(--co); }
+details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: 14px 0; }
+summary { cursor: pointer; padding: 11px 18px; font-weight: 600; font-size: 16px; }
+details > div { padding: 0 18px 14px; font-size: 16px; }
+details p, details ul { margin: 6px 0; max-width: 44em; } details ul { padding-left: 1.3em; }
+.checks { list-style: none; padding: 0; margin: 16px 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 4px 28px; }
+.checks label { display: flex; gap: 10px; padding: 7px 0; cursor: pointer; line-height: 1.6; }
+.checks input { width: 18px; height: 18px; margin: 5px 0 0; flex: none; accent-color: var(--co); }
+footer { margin-top: 72px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--soft); font-size: 14.5px; }
+
+@media (max-width: 900px) {
+  .layout { display: block; }
+  nav { position: static; height: auto; padding: 20px 20px 0; }
+  nav ol { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; }
+  nav .legend { display: none; }
+  main { padding: 20px 20px 64px; }
+  .screen { padding: 28px 22px 0; min-height: 340px; } .bar { margin: 0 -22px; }
+  .journey li { grid-template-columns: minmax(0, 1fr); padding-left: 48px; }
+  .journey .data { grid-column: 1; grid-row: auto; margin-top: 8px; }
+  .pair { grid-template-columns: 1fr; gap: 12px; }
+  figure { padding: 16px; }
+  figure .mermaid svg { min-width: 760px; }
+  figure .tall svg { min-width: 460px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+@media print { nav { display: none; } .layout { display: block; } figure, li { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav aria-label="章節">
+  <ol>
+    <li><a href="#overview">1. 全貌</a></li>
+    <li><a href="#roles">2. 為什麼拆成四個角色</a></li>
+    <li><a href="#journey">3. 一句字幕的旅程</a></li>
+    <li><a href="#ideas">4. 四個關鍵原理</a></li>
+    <li><a href="#data">5. 資料去了哪裡</a></li>
+    <li><a href="#change">6. 想改功能看哪裡</a></li>
+  </ol>
+  <div class="legend">
+    <span class="role in">攔截員 inject.js</span>
+    <span class="role co">現場指揮 content.js</span>
+    <span class="role ba">翻譯窗口 background.js</span>
+    <span class="role po">設定面板 popup</span>
+    <span class="role ex">YouTube、AI、儲存</span>
+  </div>
+</nav>
+
+<main>
+<header class="screen">
+  <div>
+    <h1>這個擴充功能，怎麼把字幕變成雙語？</h1>
+    <p>它攔下 YouTube 已經下載的日文或韓文字幕，用你自己的 API Key 請 AI 翻譯，再把原文和中文一起疊回影片上。這一頁說明整件事如何分工，以及為什麼要這樣設計。</p>
+  </div>
+  <div class="caption"><b lang="ja">こんにちは</b><strong>你好</strong></div>
+  <div class="bar" aria-hidden="true"><i></i></div>
+</header>
+
+<section id="overview">
+  <h2>1. 全貌</h2>
+  <p>整個專案由四個角色合作，外面連著 YouTube 和 AI 服務。先記住這張圖和四種顏色，後面每一節都會標出現在講的是誰。</p>
+  <figure>
+    <div class="mermaid tall">
+flowchart TB
+  YT["YouTube 播放器"]:::ex -->|"下載的字幕"| IN["攔截員<br/>inject.js"]:::in
+  PO["設定面板<br/>popup"]:::po -->|"儲存設定"| ST[("瀏覽器本機儲存")]:::ex
+  IN -->|"字幕內容、CC 狀態"| CO["現場指揮<br/>content.js"]:::co
+  ST -->|"開關、顯示方式"| CO
+  CO -->|"疊上雙語字幕"| SC["影片畫面"]:::ex
+  CO <-->|"送出原文、收回中文"| BA["翻譯窗口<br/>background.js"]:::ba
+  ST -->|"引擎、API Key"| BA
+  BA <-->|"翻譯請求與結果"| AI["AI 服務<br/>Gemini／OpenAI／DeepSeek"]:::ex
+    </div>
+    <p class="offline">圖表需要連網才能載入，請連線後重新整理。</p>
+    <figcaption>從 YouTube 往下走是翻譯的主線，從設定面板往下走是設定。設定面板不會直接指揮別人，它只負責把設定存起來，其他角色再各自去讀。</figcaption>
+  </figure>
+</section>
+
+<section id="roles">
+  <h2>2. 為什麼要拆成四個角色？</h2>
+  <p>因為 Chrome 刻意把權限分開，沒有任何一個角色能包辦全部。看得到字幕的，用不了擴充功能的能力；負責呼叫 AI 的，碰不到影片畫面。所以他們只能分工，再靠傳訊息合作。</p>
+  <div class="scroll"><table>
+    <thead><tr><th>角色</th><th>能做的事</th><th>做不到的事</th><th>什麼時候存在</th></tr></thead>
+    <tbody>
+      <tr><th><span class="role in">攔截員</span></th><td>看到 YouTube 下載的字幕，詢問播放器目前的字幕狀態</td><td>讀不到擴充功能的設定</td><td>YouTube 分頁開著時</td></tr>
+      <tr><th><span class="role co">現場指揮</span></th><td>安排翻譯順序，在畫面上顯示字幕，暫停或播放影片</td><td>看不到 YouTube 自己發出的請求</td><td>YouTube 分頁開著時</td></tr>
+      <tr><th><span class="role ba">翻譯窗口</span></th><td>拿 API Key 呼叫 AI 服務，檢查翻譯結果</td><td>碰不到影片畫面</td><td>有工作時才醒來，閒置後會休眠</td></tr>
+      <tr><th><span class="role po">設定面板</span></th><td>讓你切換開關、選引擎、填 Key</td><td>關掉後就停止運作</td><td>點開工具列圖示時</td></tr>
+    </tbody>
+  </table></div>
+  <details>
+    <summary>這樣拆，對安全有什麼好處？</summary>
+    <div>
+      <p>攔截員和 YouTube 的網頁程式待在同一個環境，網頁上的其他程式也可能冒充它傳訊息。所以現場指揮收到字幕時，會先檢查來源、格式和大小才採用。</p>
+      <p>API Key 只由翻譯窗口拿去使用，不會交給攔截員，也不會出現在 YouTube 的網頁環境裡。</p>
+    </div>
+  </details>
+</section>
+
+<section id="journey">
+  <h2>3. 一句字幕的旅程</h2>
+  <p>跟著「<span lang="ja">こんにちは</span>」走一遍，就能看懂主線。右側是每一步手上的資料。</p>
+  <ol class="journey">
+    <li style="--c:var(--ex)"><h3>你打開 CC</h3><p>YouTube 播放器下載整部影片的字幕檔。這是 YouTube 本來就會做的事。</p><div class="data"><small>YouTube 的字幕檔</small>整部影片的文字與時間</div></li>
+    <li style="--c:var(--in)"><h3><span class="role in">攔截員</span> 複製一份</h3><p>只複製日文或韓文的原文字幕。YouTube 自動翻譯出來的字幕會略過，原本的播放也不受影響。</p><div class="data"><small>轉交的內容</small>字幕檔與它的網址</div></li>
+    <li style="--c:var(--co)"><h3><span class="role co">現場指揮</span> 整理成一行一行</h3><p>先確認這份字幕屬於目前的影片，再整理出每一行的開始、結束時間和原文。</p><div class="data"><small>第 1 行</small>0:01 到 0:03<br><span lang="ja">こんにちは</span><br>中文：還沒有</div></li>
+    <li style="--c:var(--co)"><h3><span class="role co">現場指揮</span> 切段並送出</h3><p>把字幕切成小段，從你正在看的那段開始送。第一次會短暫暫停影片，避免你看到沒有翻譯的畫面。</p><div class="data"><small>送出的一段</small>最多 50 行原文，不含時間</div></li>
+    <li style="--c:var(--ba)"><h3><span class="role ba">翻譯窗口</span> 請 AI 翻譯</h3><p>替每行編號後，用你的 Key 送給所選的 AI。編號讓中文回來時能對回原本那一行。</p><div class="data"><small>一來一回</small>0：<span lang="ja">こんにちは</span><br>0：你好</div></li>
+    <li style="--c:var(--ba)"><h3><span class="role ba">翻譯窗口</span> 檢查結果</h3><p>漏翻太多或格式不對就重試，最多三次。沒問題才交回給現場指揮。</p><div class="data"><small>交回的內容</small>順序相同的一段中文</div></li>
+    <li style="--c:var(--co)"><h3><span class="role co">現場指揮</span> 準時顯示</h3><p>把中文填回第 1 行。影片播到 0:01 時，原文和中文一起出現。</p><div class="data"><small>第 1 行</small>0:01 到 0:03<br><span lang="ja">こんにちは</span><br>中文：你好</div></li>
+  </ol>
+  <p>用時間順序來看，同一段旅程是這樣：</p>
+  <figure>
+    <div class="mermaid">
+sequenceDiagram
+  participant Y as YouTube
+  participant I as 攔截員
+  participant C as 現場指揮
+  participant B as 翻譯窗口
+  participant A as AI 服務
+  Y->>I: 整部影片的字幕檔
+  I->>C: 日／韓文字幕
+  Note over C: 整理、切段、暫停影片
+  C->>B: 目前這一段原文
+  B->>A: 編號後的原文
+  A-->>B: 編號相同的中文
+  B-->>C: 這一段中文
+  Note over C: 恢復播放、顯示字幕
+  C->>B: 預先送出後面的段落
+    </div>
+    <p class="offline">圖表需要連網才能載入，請連線後重新整理。</p>
+    <figcaption>圖中為了好讀，把預先翻譯畫在最後。實際上第一段送出後，下一段就會馬上跟著送。</figcaption>
+  </figure>
+</section>
+
+<section id="ideas">
+  <h2>4. 四個關鍵原理</h2>
+  <p>主線看起來單純，難的是要快、要準時，還要在使用者換影片、關字幕、遇到廣告時都不出錯。這四個原理就是在處理這些事。</p>
+
+  <div class="idea" id="idea-segment">
+    <h3>原理一：分段翻譯</h3>
+    <div class="where">負責的是 <span class="role co">現場指揮</span></div>
+    <div class="pair">
+      <p><b>問題</b>整部影片可能有上千行字幕，一次翻完要等很久，而且你不一定會看完。</p>
+      <p><b>解法</b>切成小段，先翻你正在看的那段，再預先翻後面兩段。跳到別的時間點，就改翻那裡。</p>
+    </div>
+    <figure>
+      <div class="segs" role="img" aria-label="影片字幕分段示意：第一段 20 行，之後每段 50 行。前一段已完成，目前這段正在看，後面兩段預先翻譯，更後面的段落還沒翻">
+        <div class="done" style="flex:20">20 行<br>看過</div>
+        <div class="now" style="flex:50">50 行<br>正在看</div>
+        <div class="load" style="flex:50">50 行<br>預先翻</div>
+        <div class="load" style="flex:50">50 行<br>預先翻</div>
+        <div style="flex:50">50 行<br>先不翻</div>
+      </div>
+      <figcaption>影片開頭的第一段特別短，讓從頭看的人能最快開始。同一時間最多翻兩段，避免一次送出太多請求。</figcaption>
+    </figure>
+    <figure>
+      <div class="mermaid">
+stateDiagram-v2
+  direction LR
+  state "等待" as P
+  state "翻譯中" as L
+  state "完成" as D
+  state "失敗" as F
+  [*] --> P
+  P --> L: 輪到它了
+  L --> D: 收到中文
+  L --> F: 重試後仍失敗
+  F --> P: 按重試、換 Key 或換引擎
+      </div>
+      <p class="offline">圖表需要連網才能載入，請連線後重新整理。</p>
+      <figcaption>每一段都有自己的狀態。所以某一段失敗時，其他段落不受影響，翻好的也不必重來。</figcaption>
+    </figure>
+    <details>
+      <summary>等待翻譯時，影片會不會一直停著？</summary>
+      <div><p>不會。最多停 30 秒，時間到就自動恢復播放。等待期間如果你自己按了播放，之後就由你決定，程式不會再插手。</p></div>
+    </details>
+  </div>
+
+  <div class="idea" id="idea-timing">
+    <h3>原理二：字幕對時</h3>
+    <div class="where">負責的是 <span class="role co">現場指揮</span></div>
+    <div class="pair">
+      <p><b>問題</b>翻譯什麼時候回來不一定，影片卻一直在播，你還可能隨時快轉或倒退。</p>
+      <p><b>解法</b>不照「翻譯回來的順序」顯示，而是每 0.05 秒看一次影片播到哪裡，再找出這個時間該出現的字幕。</p>
+    </div>
+    <figure>
+      <div class="mermaid tall">
+flowchart TD
+  A["看影片播到幾分幾秒"] --> B["找出屬於哪一段"]
+  B --> C{{"這一段的狀態？"}}
+  C -->|"完成"| D["顯示這個時間的字幕"]
+  C -->|"等待或翻譯中"| E["顯示「翻譯中」"]
+  C -->|"失敗"| F["顯示原因和重試按鈕"]
+  class A,B,C,D,E,F co
+      </div>
+      <p class="offline">圖表需要連網才能載入，請連線後重新整理。</p>
+      <figcaption>翻譯和顯示各走各的：翻譯只負責把中文填進資料，顯示只負責照時間拿資料。快轉、倒退因此不需要特別處理。</figcaption>
+    </figure>
+    <details>
+      <summary>兩個人同時說話怎麼辦？</summary>
+      <div><p>開始時間相同的字幕會一起顯示，用換行分開。以前的版本會把前一句的長度裁成 0，所以只看得到後一句，這在 1.4 版修正了。</p></div>
+    </details>
+  </div>
+
+  <div class="idea" id="idea-visible">
+    <h3>原理三：什麼時候該顯示</h3>
+    <div class="where">負責的是 <span class="role in">攔截員</span> 回報狀態、<span class="role co">現場指揮</span> 做決定</div>
+    <div class="pair">
+      <p><b>問題</b>雙語字幕出現時會蓋掉 YouTube 原本的字幕。如果判斷錯誤，看英文影片時就會完全沒有字幕。</p>
+      <p><b>解法</b>每個條件都符合才接手，任何一個不符合，就把畫面還給 YouTube。</p>
+    </div>
+    <figure>
+      <div class="mermaid tall">
+flowchart TD
+  A{{"擴充功能的開關開著？"}} -->|"是"| B{{"CC 開著，而且是<br/>日／韓文原文？"}}
+  B -->|"是"| C{{"這部影片的字幕<br/>準備好了？"}}
+  C -->|"是"| D{{"正在播廣告？"}}
+  D -->|"否"| E["顯示雙語字幕<br/>隱藏 YouTube 字幕"]
+  A -->|"否"| X["不接手<br/>YouTube 字幕照常"]
+  B -->|"否"| X
+  C -->|"否"| X
+  D -->|"是"| Y["暫時隱藏<br/>廣告結束後恢復"]
+  class A,C,D,E,Y co
+  class B in
+  class X ex
+      </div>
+      <p class="offline">圖表需要連網才能載入，請連線後重新整理。</p>
+      <figcaption>關掉 CC 時 YouTube 不會通知任何人，所以攔截員每 0.5 秒主動問一次播放器。</figcaption>
+    </figure>
+    <details>
+      <summary>關掉再打開，要重新付費翻譯嗎？</summary>
+      <div><p>同一部影片不用。關閉時只是停止顯示，也不再送出新的段落；已經翻好的和正在翻的都會保留，打開後直接接著用。</p></div>
+    </details>
+  </div>
+
+  <div class="idea" id="idea-switch">
+    <h3>原理四：換影片不錯亂</h3>
+    <div class="where">負責的是 <span class="role co">現場指揮</span>，由 <span class="role in">攔截員</span> 提供目前的影片</div>
+    <div class="pair">
+      <p><b>問題</b>YouTube 換影片時不會重新載入頁面，所以上一部的資料還在。而且新字幕可能比網址更早到，廣告和懸停預覽也會下載自己的字幕。</p>
+      <p><b>解法</b>每份字幕都帶著影片編號，先對號再使用。對不上的先擱著，等換頁完成後再比對一次。</p>
+    </div>
+    <figure>
+      <div class="mermaid tall">
+flowchart TD
+  A["收到一份字幕"] --> B{{"是目前影片的？"}}
+  B -->|"是"| C["開始翻譯與顯示"]
+  B -->|"不是"| D["先擱著，不翻譯"]
+  D --> E{{"換頁完成後<br/>對得上了？"}}
+  E -->|"對得上"| C
+  E -->|"還是對不上"| F["不使用<br/>例如廣告、預覽的字幕"]
+  class A,B,C,D,E,F co
+      </div>
+      <p class="offline">圖表需要連網才能載入，請連線後重新整理。</p>
+      <figcaption>換到另一部影片時，還會發一個新的「場次編號」。上一部影片的翻譯如果這時才回來，編號對不上，就會被丟掉。</figcaption>
+    </figure>
+    <details>
+      <summary>實際踩過的坑：迷你播放器和直播網址</summary>
+      <div>
+        <ul>
+          <li><strong>迷你播放器：</strong>縮小影片回到首頁時，網址裡沒有影片編號，舊版就以為你離開了影片，把字幕清掉。現在會等一秒，確認影片是不是還看得見。</li>
+          <li><strong>直播網址：</strong><code>/live/</code> 開頭的網址，影片編號放在不同位置，舊版認不得，偶爾會誤清字幕。</li>
+          <li><strong>廣告：</strong>日文廣告也有自己的字幕，舊版會把它送去翻譯，白白花掉 API 費用。</li>
+        </ul>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section id="data">
+  <h2>5. 資料去了哪裡</h2>
+  <p>「沒有中間伺服器」的意思是：字幕從你的瀏覽器直接送到你選的 AI 服務，開發者看不到，也沒有別的地方會經手。</p>
+  <figure>
+    <div class="mermaid">
+flowchart LR
+  subgraph PC["你的瀏覽器"]
+    direction TB
+    M["分頁的記憶體<br/>字幕、翻譯結果、段落狀態"]:::co
+    W["翻譯窗口"]:::ba
+    S[("本機儲存<br/>設定、API Key")]:::ex
+    M <-->|"原文／中文"| W
+    S -->|"讀取 Key"| W
+  end
+  W -->|"字幕原文＋API Key"| AI["你選的 AI 服務"]:::ex
+  AI -->|"中文"| W
+    </div>
+    <p class="offline">圖表需要連網才能載入，請連線後重新整理。</p>
+    <figcaption>離開瀏覽器的只有一條線，而且目的地是你自己選的。</figcaption>
+  </figure>
+  <div class="scroll"><table>
+    <thead><tr><th>資料</th><th>放在哪裡</th><th>什麼時候消失</th></tr></thead>
+    <tbody>
+      <tr><th>開關、顯示方式、所選引擎</th><td>瀏覽器本機儲存</td><td>移除擴充功能時</td></tr>
+      <tr><th>API Key</th><td>瀏覽器本機儲存，翻譯時交給對應的 AI 服務驗證</td><td>你清空並儲存，或移除擴充功能時</td></tr>
+      <tr><th>字幕與翻譯結果</th><td>只在 YouTube 分頁的記憶體</td><td>換影片、重新整理或關閉分頁時</td></tr>
+      <tr><th>送給 AI 的字幕</th><td>你選的 AI 服務</td><td>依該服務的政策而定</td></tr>
+    </tbody>
+  </table></div>
+  <p>也因為翻譯結果不會存下來，同一部影片隔天再看，就要重新翻譯、重新計費。</p>
+</section>
+
+<section id="change">
+  <h2>6. 想改功能看哪裡</h2>
+  <p>這張表列的是「要一起改的地方」。這個專案最容易出錯的，就是改了一處，卻漏了另一處。</p>
+  <div class="scroll"><table>
+    <thead><tr><th style="width:24%">想做的事</th><th style="width:34%">要一起改的地方</th><th>容易漏掉的</th></tr></thead>
+    <tbody>
+      <tr><th>支援新的字幕語言</th><td><span class="role in">inject.js</span><span class="role co">content.js</span><span class="role ba">background.js</span></td><td>語言清單有兩份，要同步改。給 AI 的翻譯指示也寫明了只有日文和韓文。</td></tr>
+      <tr><th>加新的 AI 引擎</th><td><span class="role ba">background.js</span><span class="role po">popup.html</span><span class="role po">popup.js</span><span class="role ex">manifest.json</span></td><td>要開放連到新網址的權限，隱私權政策和商店說明也要更新。</td></tr>
+      <tr><th>換 AI 模型</th><td><span class="role ba">background.js</span></td><td>OpenAI 和 DeepSeek 是寫死的名稱，Gemini 則是自動挑選並記住結果。</td></tr>
+      <tr><th>調整翻譯語氣或用詞</th><td><span class="role ba">background.js</span></td><td>改的是給 AI 的指示。已經翻好的段落不會自動重翻。</td></tr>
+      <tr><th>翻成其他語言</th><td><span class="role ba">background.js</span><span class="role po">popup</span></td><td>要讓使用者選擇才需要改面板。「只顯示中文」等介面文字也要跟著改。</td></tr>
+      <tr><th>改字幕外觀</th><td><span class="role co">styles.css</span></td><td>一般、全螢幕、迷你播放器的字級是分開設定的，三種都要看過。</td></tr>
+      <tr><th>加新的設定選項</th><td><span class="role po">popup.html</span><span class="role po">popup.js</span><span class="role co">content.js</span></td><td>已經開著的 YouTube 分頁，也要能即時收到變更。</td></tr>
+      <tr><th>調整每段行數或預先翻幾段</th><td><span class="role co">content.js</span></td><td>每段不能超過翻譯窗口的 100 行上限。預先翻越多，花費也越多。</td></tr>
+      <tr><th>記住翻譯過的影片</th><td><span class="role co">content.js</span><span class="role ba">background.js</span></td><td>目前沒有這個功能。要先決定保存多久、佔多少空間，隱私權政策也要更新。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>改完要檢查什麼</h3>
+  <p>這幾種情況都曾經出過問題，每次改完最好都走一遍。</p>
+  <ul class="checks">
+    <li><label><input type="checkbox">日文或韓文影片，雙語字幕正常</label></li>
+    <li><label><input type="checkbox">英文影片，YouTube 原本的字幕還在</label></li>
+    <li><label><input type="checkbox">關掉 CC 或改選其他語言，雙語字幕消失</label></li>
+    <li><label><input type="checkbox">從影片中段開始看，直接翻那一段</label></li>
+    <li><label><input type="checkbox">從一部影片點到下一部，字幕沒有殘留</label></li>
+    <li><label><input type="checkbox">從一般影片切到 Shorts，翻譯有出現</label></li>
+    <li><label><input type="checkbox">縮成迷你播放器再展開，字幕還在</label></li>
+    <li><label><input type="checkbox">廣告播放時，沒有出現翻譯字幕</label></li>
+  </ul>
+  <p>改完程式後，要先到 <code>chrome://extensions</code> 重新載入擴充功能，再重新整理 YouTube 分頁，才會用到新的版本。</p>
+
+  <h3>出問題時先看哪裡</h3>
+  <p>順著字幕的旅程，從前面往後查：上一站有交出東西，才輪到下一站。</p>
+  <div class="scroll"><table>
+    <thead><tr><th style="width:26%">看到的現象</th><th style="width:22%">先看哪個角色</th><th>要確認什麼</th></tr></thead>
+    <tbody>
+      <tr><th>只有 YouTube 原本的字幕</th><td><span class="role po">popup</span><span class="role in">inject.js</span><span class="role co">content.js</span></td><td>開關和 CC 是否開著，選的是不是日文或韓文原文（自動翻譯的不算）。都對的話，再查字幕有沒有被攔到、是否對得上目前的影片。</td></tr>
+      <tr><th>一直顯示「翻譯中」</th><td><span class="role co">content.js</span><span class="role ba">background.js</span></td><td>這一段有沒有送出去，AI 服務有沒有回應。每次請求最多等 30 秒，失敗還會重試，所以可能要等一陣子才會看到失敗原因。</td></tr>
+      <tr><th>顯示「翻譯失敗」</th><td><span class="role ba">background.js</span><span class="role po">popup</span></td><td>先看畫面上的原因。提到 Key、餘額或額度時，問題通常在 AI 服務的帳號，不在程式。</td></tr>
+      <tr><th>顯示「擴充功能已更新」</th><td><span class="role co">content.js</span></td><td>這是正常提示，重新整理 YouTube 分頁就好。</td></tr>
+      <tr><th>中文列出現原文</th><td><span class="role ba">background.js</span></td><td>AI 漏翻少數幾行時，會用原文代替。如果整段都是原文，再查翻譯結果的檢查規則。</td></tr>
+      <tr><th>翻好了，畫面卻沒有字幕</th><td><span class="role co">content.js</span><span class="role co">styles.css</span></td><td>是否正在播廣告，這個時間點有沒有字幕，字幕是不是畫在看得見的播放器上。</td></tr>
+      <tr><th>換影片後字幕不對或消失</th><td><span class="role co">content.js</span><span class="role in">inject.js</span></td><td>字幕的影片編號和目前影片是否一致。先試一般影片，再試 Shorts、直播網址和迷你播放器。</td></tr>
+    </tbody>
+  </table></div>
+  <details>
+    <summary>想看更詳細的執行紀錄</summary>
+    <div>
+      <p><code>inject.js</code>、<code>content.js</code>、<code>background.js</code> 最上方各有一個 <code>DEBUG_MODE</code>，改成 <code>true</code> 就會印出紀錄。改完要重新載入擴充功能，再重新整理 YouTube 分頁。</p>
+      <ul>
+        <li>前兩個檔案的紀錄：在 YouTube 分頁按 F12，看 Console。</li>
+        <li><code>background.js</code> 的紀錄：到 <code>chrome://extensions</code>，在這個擴充功能點「Service Worker」。</li>
+      </ul>
+      <p>查完記得改回 <code>false</code>，再打包新版本。</p>
+    </div>
+  </details>
+</section>
+
+<footer>內容依 1.4 版程式整理，2026 年 12 月 23 日。程式改動後，數值與流程可能不同，請以程式為準。</footer>
+</main>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"></script>
+<script>
+(async function () {
+  const figures = [...document.querySelectorAll('figure')].filter(f => f.querySelector('.mermaid'));
+  if (!window.mermaid) { figures.forEach(f => f.classList.add('failed')); return; }
+
+  const roles = `
+  classDef in fill:#d8efeb,stroke:#0b6b63,color:#0b4b46
+  classDef co fill:#e2e6fb,stroke:#3546bd,color:#26348f
+  classDef ba fill:#fbe5d8,stroke:#a34515,color:#7a3410
+  classDef po fill:#f5dfed,stroke:#832a65,color:#66204e
+  classDef ex fill:#e7eaf0,stroke:#7b8497,color:#333b4b`;
+  mermaid.initialize({
+    startOnLoad: false, theme: 'base', securityLevel: 'loose',
+    themeVariables: {
+      fontFamily: getComputedStyle(document.body).fontFamily, fontSize: '16px',
+      primaryColor: '#e2e6fb', primaryBorderColor: '#3546bd', primaryTextColor: '#1b2130',
+      lineColor: '#7b8497', textColor: '#1b2130', edgeLabelBackground: '#ffffff',
+      clusterBkg: '#f6f7f9', clusterBorder: '#c3cad6',
+      actorBkg: '#e7eaf0', actorBorder: '#7b8497', actorTextColor: '#1b2130', noteBkgColor: '#fff6d6', noteBorderColor: '#d8b94a'
+    },
+    flowchart: { useMaxWidth: true, curve: 'basis', nodeSpacing: 44, rankSpacing: 54 },
+    sequence: { useMaxWidth: true, mirrorActors: false }
+  });
+  for (const figure of figures) {
+    const node = figure.querySelector('.mermaid');
+    if (/^\s*flowchart/.test(node.textContent)) node.innerHTML = node.innerHTML.trimEnd() + roles;
+    try { await mermaid.run({ nodes: [node] }); }
+    catch (e) { console.error(e); figure.classList.add('failed'); }
+    // 時序圖不支援 classDef，另外套上角色顏色
+    const actorColors = { I: ['#d8efeb', '#0b6b63'], C: ['#e2e6fb', '#3546bd'], B: ['#fbe5d8', '#a34515'] };
+    node.querySelectorAll('rect.actor').forEach(rect => {
+      const color = actorColors[rect.getAttribute('name')];
+      if (color) { rect.style.fill = color[0]; rect.style.stroke = color[1]; }
+    });
+  }
+  document.documentElement.dataset.ready = 'true';
+  if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
+})();
+
+const links = [...document.querySelectorAll('nav a')];
+const sections = links.map(a => document.querySelector(a.hash));
+function markCurrent() {
+  let current = 0;
+  sections.forEach((s, i) => { if (s.getBoundingClientRect().top < innerHeight * 0.35) current = i; });
+  links.forEach((a, i) => i === current ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current'));
+}
+addEventListener('scroll', markCurrent, { passive: true });
+markCurrent();
+</script>
+</body>
+</html>
